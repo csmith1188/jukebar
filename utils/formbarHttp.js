@@ -96,9 +96,10 @@ async function formbarApiRequest(pathName, options = {}) {
     }
 
     const url = `${base}${pathName.startsWith('/') ? pathName : `/${pathName}`}`;
+    // Use only lowercase `api`. Node's fetch Headers are case-insensitive; setting
+    // both `api` and `API` concatenates them into "key, key" → Invalid API key.
     const headers = {
-        api: apiKey,
-        API: apiKey,
+        api: String(apiKey).trim(),
         Accept: 'application/json',
         ...(options.body != null ? { 'Content-Type': 'application/json' } : {}),
         ...(options.headers || {}),

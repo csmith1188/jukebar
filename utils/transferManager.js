@@ -85,42 +85,39 @@ async function transfer({ from, to, amount, pin, reason = 'Jukebar Payment', poo
         reason: payload.reason,
     });
 
-    // Step 2: Try socket-based transfer first
-    if (socketManager.isSocketConnected()) {
-        try {
-            const response = await socketManager.emitWithResponse(
-                'transferDigipogs',
-                payload,
-                'transferResponse',
-                15000
-            );
+    // Step 2: Try socket-based transfer first (connect on demand)
+    try {
+        await socketManager.getSocket();
+        const response = await socketManager.emitWithResponse(
+            'transferDigipogs',
+            payload,
+            'transferResponse',
+            15000
+        );
 
-            console.log('[TransferManager] Socket transfer response:', response);
+        console.log('[TransferManager] Socket transfer response:', response);
 
-            if (response && (response.ok || response.success)) {
-                return response;
-            }
-
-            if (response && (response.error || response.message)) {
-                const err = new Error(response.error || response.message || 'Transfer failed');
-                err.details = response;
-                throw err;
-            }
-
-            if (response) {
-                return response;
-            }
-
-            throw new Error('Empty response from Formbar');
-        } catch (socketError) {
-            // If it's a validation/business error, re-throw
-            if (socketError.details) throw socketError;
-
-            // Socket timeout or connection error - fall back to HTTP
-            console.warn('[TransferManager] Socket transfer failed, falling back to HTTP:', socketError.message);
+        if (response && (response.ok || response.success)) {
+            return response;
         }
-    } else {
-        console.warn('[TransferManager] Socket not connected, using HTTP fallback');
+
+        if (response && (response.error || response.message) && !(response.ok || response.success)) {
+            const err = new Error(response.error || response.message || 'Transfer failed');
+            err.details = response;
+            throw err;
+        }
+
+        if (response) {
+            return response;
+        }
+
+        throw new Error('Empty response from Formbar');
+    } catch (socketError) {
+        // If it's a validation/business error from Formbar, re-throw
+        if (socketError.details) throw socketError;
+
+        // Socket timeout or connection error - fall back to HTTP
+        console.warn('[TransferManager] Socket transfer failed, falling back to HTTP:', socketError.message);
     }
 
     // Step 3: HTTP fallback
