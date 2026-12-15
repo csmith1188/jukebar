@@ -58,8 +58,13 @@ function getPublicBaseUrl() {
 
     try {
         const parsed = new URL(configured);
-        const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-        // Legacy local template used URL=http://localhost without a port.
+        const host = parsed.hostname.toLowerCase();
+        const isLocal =
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host.endsWith('.local');
+        // Local / *.local hosts often omit the app port (e.g. formpix.local → :5000).
+        // Do not append PORT for production hosts (Render, reverse proxies on :80/:443).
         if (isLocal && !parsed.port) {
             return `${parsed.protocol}//${parsed.hostname}:${port}`;
         }
