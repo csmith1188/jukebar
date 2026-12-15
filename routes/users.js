@@ -1,16 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const { isAuthenticated } = require('../middleware/auth');
+const { isAuthenticated, requireTeacherAccess } = require('../middleware/auth');
 const { isOwner } = require('../utils/owners');
-
-// Middleware to check if user has teacher permissions
-const requireTeacherAccess = (req, res, next) => {
-    if (req.session.permission >= 4 || isOwner(req.session.token?.id)) {
-        next();
-    } else {
-        return res.status(403).json({ error: 'Insufficient permissions' });
-    }
-};
 
 // Get all users (for teacher panel)
 router.get('/api/users', isAuthenticated, requireTeacherAccess, async (req, res) => {
@@ -360,101 +351,6 @@ router.post('/api/users/transactions', isAuthenticated, requireTeacherAccess, as
     } catch (error) {
         console.error('Error fetching user transactions:', error);
         res.status(500).json({ error: 'Failed to fetch transactions' });
-    }
-});
-
-// Get transaction modal partial
-router.post('/api/users/transactions/modal', isAuthenticated, requireTeacherAccess, async (req, res) => {
-    try {
-        const { username, page = 1, limit = 10 } = req.body;
-        const db = require('../utils/database');
-        
-        if (!username) {
-            return res.status(400).json({ error: 'Username is required' });
-        }
-
-        const pageNum = parseInt(page);
-        const limitNum = parseInt(limit);
-        const offset = (pageNum - 1) * limitNum;
-
-        // First, get the user ID from the username
-        const user = await new Promise((resolve, reject) => {
-            db.get("SELECT id FROM users WHERE displayName = ?", [username], (err, row) => {
-                if (err) {
-                    reject(err);
-                } else {
-                    resolve(row);
-                }
-            });
-        });
-
-        if (!user) {
-            return res.status(404).json({ error: 'User not found' });
-        }
-
-        // Get total count of play transactions for this user
-        const totalCount = await new Promise((resolve, reject) => {
-            db.get("SELECT COUNT(*) as count FROM transactions WHERE user_id = ? AND action = 'play'", [user.id], (err, row) => {
-                if (err) {
-                    reject(err);
-                } else {
-                    resolve(row.count);
-                }
-            });
-        });
-
-        // Get paginated play transactions for this user
-        const transactions = await new Promise((resolve, reject) => {
-            db.all(`
-                SELECT 
-                    track_name,
-                    artist_name,
-                    action,
-                    cost,
-                    image_url,
-                    timestamp,
-                    datetime(timestamp) as formatted_time
-                FROM transactions 
-                WHERE user_id = ? AND action = 'play'
-                ORDER BY timestamp DESC 
-                LIMIT ? OFFSET ?
-            `, [user.id, limitNum, offset], (err, rows) => {
-                if (err) {
-                    reject(err);
-                } else {
-                    resolve(rows || []);
-                }
-            });
-        });
-
-        const totalPages = Math.ceil(totalCount / limitNum);
-        const hasNextPage = pageNum < totalPages;
-        const hasPrevPage = pageNum > 1;
-
-        const pagination = {
-            currentPage: pageNum,
-            totalPages: totalPages,
-            totalCount: totalCount,
-            hasNextPage: hasNextPage,
-            hasPrevPage: hasPrevPage,
-            limit: limitNum
-        };
-
-        const html = await new Promise((resolve, reject) => {
-            res.app.render('partials/transactions', {
-                username: username,
-                transactions: transactions,
-                pagination: pagination
-            }, (err, html) => {
-                if (err) reject(err);
-                else resolve(html);
-            });
-        });
-
-        res.json({ success: true, html: html });
-    } catch (error) {
-        console.error('Error fetching transaction modal:', error);
-        res.status(500).json({ error: 'Failed to fetch transaction modal' });
     }
 });
 
