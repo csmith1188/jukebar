@@ -1,34 +1,81 @@
 const express = require('express');
 const router = express.Router();
-const jwt = require('jsonwebtoken');
 const db = require('../utils/database');
 const { setRawToken } = require('./socket');
+const { getFormbarClientUrl, getPublicBaseUrl } = require('../utils/formbarUrls');
+const { verifyFormbarLoginToken } = require('../utils/formbarHttp');
 
-function stripTrailingSlash(value) {
-    return String(value || '').replace(/\/+$/, '');
+function buildOauthRedirectUrl(callbackUrl) {
+    const loginUrl = new URL('/oauth', getFormbarClientUrl());
+    loginUrl.searchParams.set('redirectURL', callbackUrl);
+    return loginUrl.toString();
 }
 
-/**
- * Public base URL for OAuth redirects.
- * On Render, use URL or RENDER_EXTERNAL_URL (https://….onrender.com) — never append
- * the internal PORT. Locally, URL=http://localhost plus PORT still works.
- */
-function getPublicBaseUrl() {
-    const configured = stripTrailingSlash(
-        process.env.URL || process.env.RENDER_EXTERNAL_URL || ''
-    );
-    const port = process.env.PORT || 5000;
+function persistUserSession(req, formbarToken, me, redirectTo, res) {
+    const displayName = me.displayName || me.username || me.name;
+    const permission = me.permissions ?? me.classPermissions ?? 2;
 
-    if (!configured) {
-        return `http://localhost:${port}`;
+    req.session.formbarToken = formbarToken;
+    req.session.rawToken = formbarToken;
+    req.session.token = me;
+    req.session.user = displayName;
+    req.session.permission = permission;
+    req.session.formbarId = Number(me.id);
+
+    setRawToken(formbarToken);
+
+    db.run('UPDATE users SET permission = ? WHERE id = ?', [permission || 2, me.id]);
+
+    db.run('INSERT INTO users (id, displayName, pin) VALUES (?, ?, ?)', [me.id, displayName, null], (err) => {
+        if (err && err.message.includes('no such table')) {
+            db.run('CREATE TABLE users (id INTEGER PRIMARY KEY, displayName TEXT, pin INTERGER)', (createErr) => {
+                if (createErr) {
+                    console.error('Error creating users table:', createErr.message);
+                    return res.status(500).send('Database error');
+                }
+                db.run('INSERT INTO users (id, displayName, pin) VALUES (?, ?, ?)', [me.id, displayName, null], (insertErr) => {
+                    if (insertErr && !insertErr.message.includes('UNIQUE constraint failed')) {
+                        console.error('Database error:', insertErr.message);
+                    }
+                    return req.session.save(() => res.redirect(redirectTo));
+                });
+            });
+            return;
+        }
+
+        if (err && !err.message.includes('UNIQUE constraint failed')) {
+            console.error('Database error:', err.message);
+            return res.status(500).send('Database error');
+        }
+
+        return req.session.save(() => res.redirect(redirectTo));
+    });
+}
+
+router.get('/login', async (req, res) => {
+    const loginCallback = `${getPublicBaseUrl()}/login`;
+    const redirectTo = req.query.redirectURL || '/spotify';
+
+    // Already logged in — do not bounce through Formbar again.
+    if (!req.query.token && req.session.formbarToken && req.session.user) {
+        return res.redirect(redirectTo);
     }
 
+    if (!req.query.token) {
+        return res.redirect(buildOauthRedirectUrl(loginCallback));
+    }
+
+    const formbarToken = String(req.query.token);
+
     try {
-        const parsed = new URL(configured);
-        const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-        // Legacy local template used URL=http://localhost without a port.
-        if (isLocal && !parsed.port) {
-            return `${parsed.protocol}//${parsed.hostname}:${port}`;
+        const me = await verifyFormbarLoginToken(formbarToken);
+        return persistUserSession(req, formbarToken, me, redirectTo, res);
+    } catch (err) {
+        console.error('Formbar login error:', err.message || err);
+        req.session.destroy(() => {});
+        // Do NOT redirect back to Formbar OAuth — that causes an infinite loop.
+        if (err.status === 401 || err.status === 403) {
+            return res.status(401).send('Invalid or expired Formbar login token.');
         }
         return stripTrailingSlash(parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname));
     } catch {
@@ -63,7 +110,7 @@ router.get('/login', (req, res) => {
                     if (err) {
                         console.error('Error creating users table:', err.message);
                     } else {
-                        // try inserting again
+                        // Try inserting again
                         db.run("INSERT INTO users (id, displayName, pin) VALUES (?, ?, ?)", [tokenData.id, tokenData.displayName, null], (err) => {
                             if (err) {
                                 if (err.message.includes('UNIQUE constraint failed')) {
@@ -84,7 +131,7 @@ router.get('/login', (req, res) => {
                 res.redirect(redirectTo);
             } else if (err) {
                 console.error('Database error:', err.message);
-                res.status(500).send('Database error');
+                res.status(500).send('Unable to complete Formbar login.');
             } else {
 //console.log('New user added to database');
                 const redirectTo = req.query.redirectURL || '/app/player';
@@ -93,16 +140,16 @@ router.get('/login', (req, res) => {
         });
     } else {
         res.redirect(`${AUTH_URL}?redirectURL=${encodeURIComponent(THIS_URL)}`);
+
     }
 });
 
 function getRawToken(req) {
-    return req.session?.rawToken || null;
+    return req.session?.formbarToken || req.session?.rawToken || null;
 }
 
 router.get('/logout', (req, res) => {
-    res.redirect(`${AUTH_URL}?redirectURL=${encodeURIComponent(THIS_URL)}`);
-    req.session.destroy();
+    req.session.destroy(() => res.redirect('/login'));
 });
 
 module.exports = { router, getRawToken, getPublicBaseUrl };

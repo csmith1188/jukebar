@@ -2,33 +2,28 @@ const jwt = require('jsonwebtoken');
 const { isOwner } = require('../utils/owners');
 
 function isAuthenticated(req, res, next) {
-    if (req.session.user) {
-        const tokenData = req.session.token;
-
+    if (req.session.formbarToken && req.session.user && req.session.token?.id) {
         try {
-            // Check if the token has expired
+            // Soft expiry check on the OAuth JWT (login was verified via /user/me).
+            const decoded = jwt.decode(req.session.formbarToken);
             const currentTime = Math.floor(Date.now() / 1000);
-            if (tokenData.exp < currentTime) {
+            if (decoded?.exp && decoded.exp < currentTime) {
                 throw new Error('Token has expired');
             }
-            next();
+            return next();
         } catch (err) {
-            req.session.destroy();
-            // Check if this is an API request (fetch/AJAX)
+            req.session.destroy(() => {});
             if (req.headers.accept && req.headers.accept.includes('application/json')) {
-                res.status(401).json({ error: 'Unauthorized' });
-            } else {
-                res.redirect('/login');
+                return res.status(401).json({ error: 'Unauthorized' });
             }
-        }
-    } else {
-        // Check if this is an API request (fetch/AJAX)
-        if (req.headers.accept && req.headers.accept.includes('application/json')) {
-            res.status(401).json({ error: 'Unauthorized' });
-        } else {
-            res.redirect('/login');
+            return res.redirect('/login');
         }
     }
+
+    if (req.headers.accept && req.headers.accept.includes('application/json')) {
+        return res.status(401).json({ error: 'Unauthorized' });
+    }
+    return res.redirect('/login');
 }
 
 function requireTeacherAccess(req, res, next) {

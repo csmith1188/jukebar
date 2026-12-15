@@ -16,7 +16,9 @@ services:
       # Set these in the dashboard (or sync: false secrets):
       - key: URL
         sync: false
-      - key: FORMBAR_ADDRESS
+      - key: FORMBAR_CLIENT_URL
+        sync: false
+      - key: FORMBAR_API_URL
         sync: false
       - key: FORMBAR_SESSION_SECRET
         sync: false

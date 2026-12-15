@@ -6,7 +6,6 @@ const { isOwner, getFirstOwnerId } = require('../utils/owners');
 const { transfer, refund: poolRefund } = require('../utils/transferManager');
 const { READ, playbackRateLimit, executePlaybackRead } = require('../middleware/spotifyPlaybackRateLimit');
 
-const FORMBAR_ADDRESS = String(process.env.FORMBAR_ADDRESS || '').replace(/\/+$/, '');
 const POOL_ID = Number(process.env.POOL_ID);
 
 // Validate critical configuration on startup
