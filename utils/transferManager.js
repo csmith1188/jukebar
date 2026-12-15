@@ -1,22 +1,23 @@
 /**
  * Transfer Manager
- * 
+ *
  * Handles pool-based digipog transfers via Formbar socket.
  * Replaces the old HTTP-based transfer logic with socket events.
- * 
+ *
  * Transfer flow:
  *   1. Validate input (amount, sender, pool, PIN)
- *   2. Emit 'transferDigipogs' event with pool: true
- *   3. Wait for acknowledgment / response
+ *   2. Emit 'transferDigipogs' event with typed from/to
+ *   3. Wait for 'transferResponse'
  *   4. Return structured success or throw with error details
- * 
- * Falls back to HTTP if socket is unavailable for resilience.
+ *
+ * Falls back to HTTP /api/v1/digipogs/transfer if socket is unavailable.
  */
 
 require('dotenv').config({ quiet: true });
 const socketManager = require('./socketManager');
+const { getFormbarApiUrl } = require('./formbarUrls');
+const { formbarApiRequest } = require('./formbarHttp');
 
-const FORMBAR_ADDRESS = String(process.env.FORMBAR_ADDRESS || '').replace(/\/+$/, '');
 const POOL_ID = Number(process.env.POOL_ID);
 
 /**
@@ -40,8 +41,27 @@ function validateTransferParams({ from, to, amount, pin }) {
 }
 
 /**
+ * Build Formbar RC transfer payload with typed accounts.
+ */
+function buildTransferPayload({ from, to, amount, pin, reason, pool }) {
+    const fromId = Number(from);
+    const toId = Number(to);
+    const toType = pool || toId === POOL_ID ? 'pool' : 'user';
+    // Pool → user refunds use the pool as sender
+    const fromType = toType === 'user' && fromId === POOL_ID ? 'pool' : 'user';
+
+    return {
+        from: { id: fromId, type: fromType },
+        to: { id: toId, type: toType },
+        amount: Number(amount),
+        reason: String(reason),
+        pin: Number(pin),
+    };
+}
+
+/**
  * Perform a transfer via Formbar socket.
- * 
+ *
  * @param {object} params
  * @param {number} params.from   - Sender user ID
  * @param {number} params.to     - Recipient/pool ID
@@ -56,66 +76,48 @@ async function transfer({ from, to, amount, pin, reason = 'Jukebar Payment', poo
     // Step 1: Validate inputs
     validateTransferParams({ from, to, amount, pin });
 
-    // Auto-detect if transfer involves the pool
-    // Only mark as pool transfer if TO a pool, not just FROM a pool
-    const isPoolTransfer = pool || Number(to) === POOL_ID;
-
-    const payload = {
-        from: Number(from),
-        to: Number(to),
-        amount: Number(amount),
-        reason: String(reason),
-        pin: Number(pin),
-        pool: isPoolTransfer
-    };
+    const payload = buildTransferPayload({ from, to, amount, pin, reason, pool });
 
     console.log('[TransferManager] Initiating transfer:', {
         from: payload.from,
         to: payload.to,
         amount: payload.amount,
         reason: payload.reason,
-        pool: payload.pool
     });
 
-    // Step 2: Try socket-based transfer first
-    if (socketManager.isSocketConnected()) {
-        try {
-            const response = await socketManager.emitWithResponse(
-                'transferDigipogs',
-                payload,
-                null, // Use ack callback pattern
-                15000 // 15 second timeout
-            );
+    // Step 2: Try socket-based transfer first (connect on demand)
+    try {
+        await socketManager.getSocket();
+        const response = await socketManager.emitWithResponse(
+            'transferDigipogs',
+            payload,
+            'transferResponse',
+            15000
+        );
 
-            console.log('[TransferManager] Socket transfer response:', response);
+        console.log('[TransferManager] Socket transfer response:', response);
 
-            // Check for success
-            if (response && (response.ok || response.success)) {
-                return response;
-            }
-
-            // Check for error in response
-            if (response && (response.error || response.message)) {
-                const err = new Error(response.error || response.message || 'Transfer failed');
-                err.details = response;
-                throw err;
-            }
-
-            // If we got a truthy response, assume success
-            if (response) {
-                return response;
-            }
-
-            throw new Error('Empty response from Formbar');
-        } catch (socketError) {
-            // If it's a validation/business error, re-throw
-            if (socketError.details) throw socketError;
-
-            // Socket timeout or connection error - fall back to HTTP
-            console.warn('[TransferManager] Socket transfer failed, falling back to HTTP:', socketError.message);
+        if (response && (response.ok || response.success)) {
+            return response;
         }
-    } else {
-        console.warn('[TransferManager] Socket not connected, using HTTP fallback');
+
+        if (response && (response.error || response.message) && !(response.ok || response.success)) {
+            const err = new Error(response.error || response.message || 'Transfer failed');
+            err.details = response;
+            throw err;
+        }
+
+        if (response) {
+            return response;
+        }
+
+        throw new Error('Empty response from Formbar');
+    } catch (socketError) {
+        // If it's a validation/business error from Formbar, re-throw
+        if (socketError.details) throw socketError;
+
+        // Socket timeout or connection error - fall back to HTTP
+        console.warn('[TransferManager] Socket transfer failed, falling back to HTTP:', socketError.message);
     }
 
     // Step 3: HTTP fallback
@@ -125,7 +127,7 @@ async function transfer({ from, to, amount, pin, reason = 'Jukebar Payment', poo
 /**
  * Perform a refund transfer (from owner back to user).
  * Uses the same pool transfer mechanism.
- * 
+ *
  * @param {object} params
  * @param {number} params.from   - Owner/pool ID (source of refund)
  * @param {number} params.to     - User ID (refund recipient)
@@ -141,29 +143,25 @@ async function refund({ from, to, amount, pin, reason = 'Jukebar Refund' }) {
 
 /**
  * HTTP fallback for transfers when socket is unavailable.
+ * Uses Formbar RC /api/v1/digipogs/transfer with the server API key.
  * @param {object} payload - Transfer payload
  * @returns {Promise<object>}
  */
 async function httpTransfer(payload) {
-    console.log('[TransferManager] HTTP fallback transfer to:', FORMBAR_ADDRESS);
+    console.log('[TransferManager] HTTP fallback transfer to:', getFormbarApiUrl());
 
     try {
-        const response = await fetch(`${FORMBAR_ADDRESS}/api/digipogs/transfer`, {
+        const responseJson = await formbarApiRequest('/digipogs/transfer', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: payload,
         });
 
-        const responseJson = await response.json();
-
-        if (response.ok && responseJson) {
+        if (responseJson && (responseJson.ok || responseJson.success || responseJson.data)) {
             return responseJson;
         }
 
-        // Extract error message from various response formats
         let errorMessage = 'Transfer failed';
 
-        // Try JWT token decode
         if (responseJson?.token) {
             try {
                 const jwt = require('jsonwebtoken');
@@ -172,7 +170,6 @@ async function httpTransfer(payload) {
             } catch (_) { /* ignore decode error */ }
         }
 
-        // Try direct message fields
         if (errorMessage === 'Transfer failed') {
             errorMessage = responseJson?.message
                 || responseJson?.error
@@ -186,7 +183,12 @@ async function httpTransfer(payload) {
         throw err;
     } catch (fetchError) {
         // If it's our structured error, re-throw
-        if (fetchError.details) throw fetchError;
+        if (fetchError.details || fetchError.payload) {
+            if (!fetchError.details && fetchError.payload) {
+                fetchError.details = fetchError.payload;
+            }
+            throw fetchError;
+        }
 
         // Network-level error
         throw new Error(`Failed to connect to Formbar: ${fetchError.message}`);
@@ -203,7 +205,7 @@ async function httpTransfer(payload) {
  * @returns {Promise<object>}
  */
 async function transferToPool({ from, amount, pin, reason = 'Jukebar Payment' }) {
-    return transfer({ from, to: POOL_ID, amount, pin, reason });
+    return transfer({ from, to: POOL_ID, amount, pin, reason, pool: true });
 }
 
 /**

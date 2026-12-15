@@ -1,17 +1,19 @@
 /**
  * Socket Connection Manager
- * 
+ *
  * Manages a persistent socket.io connection to Formbar for
  * real-time communication (transfers, events, etc.).
- * 
+ *
  * Provides an emit-with-response pattern that wraps socket events
  * in Promises for clean async/await usage.
  */
 
 const { io: ioClient } = require('socket.io-client');
 require('dotenv').config({ quiet: true });
+const { getFormbarApiUrl } = require('./formbarUrls');
+const { getAnonymousClientId } = require('./formbarHttp');
 
-const FORMBAR_ADDRESS = String(process.env.FORMBAR_ADDRESS || '').replace(/\/+$/, '');
+const FORMBAR_API_URL = getFormbarApiUrl();
 const API_KEY = process.env.API_KEY || '';
 
 // Singleton socket instance
@@ -41,8 +43,11 @@ function getSocket() {
     connectionPromise = new Promise((resolve, reject) => {
         console.log('[SocketManager] Creating new Formbar socket connection...');
 
-        socket = ioClient(FORMBAR_ADDRESS, {
-            extraHeaders: { api: API_KEY },
+        socket = ioClient(FORMBAR_API_URL, {
+            extraHeaders: {
+                api: API_KEY,
+                'X-Anonymous-Client-Id': getAnonymousClientId(),
+            },
             transports: ['websocket', 'polling'],
             reconnection: true,
             reconnectionDelay: 1000,
@@ -93,7 +98,7 @@ function getSocket() {
 /**
  * Emit an event and wait for a response event.
  * Implements request/response pattern over socket.io.
- * 
+ *
  * @param {string} emitEvent   - The event name to emit
  * @param {object} data        - The data to send
  * @param {string} responseEvent - The event name to listen for as a response (optional)
@@ -105,26 +110,29 @@ async function emitWithResponse(emitEvent, data, responseEvent = null, timeoutMs
 
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
+            if (responseEvent) {
+                sock.off(responseEvent, onResponse);
+            }
             reject(new Error(`Socket request timed out after ${timeoutMs}ms for event: ${emitEvent}`));
         }, timeoutMs);
 
+        function onResponse(responseData) {
+            clearTimeout(timer);
+            resolve(responseData);
+        }
+
         // If a response event is specified, listen for it
         if (responseEvent) {
-            sock.once(responseEvent, (responseData) => {
-                clearTimeout(timer);
-                resolve(responseData);
-            });
+            sock.once(responseEvent, onResponse);
+            sock.emit(emitEvent, data);
+            return;
         }
 
         // Emit with acknowledgment callback if no response event
-        if (!responseEvent) {
-            sock.emit(emitEvent, data, (ack) => {
-                clearTimeout(timer);
-                resolve(ack);
-            });
-        } else {
-            sock.emit(emitEvent, data);
-        }
+        sock.emit(emitEvent, data, (ack) => {
+            clearTimeout(timer);
+            resolve(ack);
+        });
     });
 }
 

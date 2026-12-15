@@ -83,7 +83,8 @@ npm run dev
 3. **Start Command:** `npm start`
 4. Set environment variables from `.env-template`. Important:
    - `URL` = your public Render URL (e.g. `https://jukebar.onrender.com`) — do **not** append Render’s internal `PORT`
-   - `FORMBAR_ADDRESS` = your Formbar base URL (no trailing slash)
+   - `FORMBAR_CLIENT_URL` = Formbar OAuth client (e.g. `https://formbeta.yorktechapps.com`)
+   - `FORMBAR_API_URL` = Formbar API / Socket.IO host (e.g. `https://formbarapi.yorktechapps.com`)
    - `DATABASE_PATH=/var/data/database.db` if you attach a persistent disk at `/var/data`
 5. Optional: use the included `render.yaml` Blueprint.
 
@@ -109,8 +110,9 @@ NODE_ENV=production
 URL=https://your-service.onrender.com
 DATABASE_PATH=/var/data/database.db
 
-# Formbar
-FORMBAR_ADDRESS=https://formbar.yorktechapps.com
+# Formbar RC
+FORMBAR_CLIENT_URL=https://formbeta.yorktechapps.com
+FORMBAR_API_URL=https://formbarapi.yorktechapps.com
 FORMBAR_SESSION_SECRET=...
 API_KEY=your_formbar_api_key
 POOL_ID=your_pool_id

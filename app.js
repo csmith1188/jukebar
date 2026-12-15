@@ -43,12 +43,19 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static('public'));
 
+const { getPublicBaseUrl, getFormbarApiUrl } = require('./utils/formbarUrls');
+const { getAnonymousClientId } = require('./utils/formbarHttp');
+const publicBaseUrl = getPublicBaseUrl();
+const isHttps =
+    String(process.env.NODE_ENV || '').toLowerCase() === 'production' ||
+    /^https:\/\//i.test(publicBaseUrl);
+
 const sessionMiddleware = session({
-    secret: process.env.FORMBAR_SESSION_SECRET,
+    secret: process.env.FORMBAR_SESSION_SECRET || process.env.SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
     cookie: {
-        secure: process.env.NODE_ENV === 'production', // true on HTTPS in production
+        secure: isHttps, // required behind HTTPS reverse proxies
         httpOnly: true,
         sameSite: 'lax', // helps mitigate CSRF for top-level navigation
         maxAge: 24 * 60 * 60 * 1000 // 24 hours
@@ -437,13 +444,14 @@ async function enforceCurrentTrackBanByUri() {
     }
 }
 
-// Formbar Socket.IO connection
-const FORMBAR_ADDRESS = String(process.env.FORMBAR_ADDRESS || '').replace(/\/+$/, '');
+// Formbar Socket.IO connection (API host in Formbar RC)
+const FORMBAR_API_URL = getFormbarApiUrl();
 const API_KEY = process.env.API_KEY || '';
 const FORMBAR_POLL_BAN_VOTE = process.env.FORMBAR_POLL_BAN_VOTE;
 
 console.log('=== Formbar Configuration ===');
-console.log('FORMBAR_ADDRESS:', FORMBAR_ADDRESS);
+console.log('FORMBAR_API_URL:', FORMBAR_API_URL);
+console.log('Public app URL:', publicBaseUrl);
 console.log('API_KEY present:', !!API_KEY);
 console.log('API_KEY length:', API_KEY.length);
 console.log('JUKEBAR_DEV_MODE:', voteBanDevModeEnabled);
@@ -451,9 +459,12 @@ console.log('Ban vote minimum users:', voteBanMinOnlineUsers);
 console.log('=============================');
 
 let formbarSocket = null;
-if (FORMBAR_ADDRESS) {
-    formbarSocket = ioClient(FORMBAR_ADDRESS, {
-        extraHeaders: { api: API_KEY },
+if (FORMBAR_API_URL && API_KEY && API_KEY !== 'your_formbar_api_key_here') {
+    formbarSocket = ioClient(FORMBAR_API_URL, {
+        extraHeaders: {
+            api: API_KEY,
+            'X-Anonymous-Client-Id': getAnonymousClientId(),
+        },
         transports: ['websocket', 'polling'],
         reconnection: true,
         reconnectionDelay: 1000,
@@ -463,7 +474,7 @@ if (FORMBAR_ADDRESS) {
     console.log('Formbar socket client created, attempting connection...');
     setupFormbarSocket(io, formbarSocket, API_KEY);
 } else {
-    console.error('FORMBAR_ADDRESS is not set — Formbar OAuth/socket features will not work.');
+    console.error('FORMBAR_API_URL / API_KEY not configured — Formbar OAuth/socket features will not work.');
     formbarSocket = { connected: false, id: null, io: null, on() {}, once() {}, off() {}, emit() {} };
 }
 
@@ -916,7 +927,7 @@ app.get('/debug/formbar', isAuthenticated, (req, res) => {
 
     res.json({
         connected: formbarSocket.connected,
-        formbarAddress: FORMBAR_ADDRESS,
+        formbarApiUrl: FORMBAR_API_URL,
         hasApiKey: !!API_KEY,
         apiKeyLength: API_KEY.length,
         hasClassroom: !!classroom,
