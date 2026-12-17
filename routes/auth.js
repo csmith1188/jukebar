@@ -77,70 +77,7 @@ router.get('/login', async (req, res) => {
         if (err.status === 401 || err.status === 403) {
             return res.status(401).send('Invalid or expired Formbar login token.');
         }
-        return stripTrailingSlash(parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname));
-    } catch {
-        return configured;
-    }
-}
-
-const FORMBAR_ADDRESS = stripTrailingSlash(process.env.FORMBAR_ADDRESS);
-const AUTH_URL = `${FORMBAR_ADDRESS}/oauth`;
-const THIS_URL = `${getPublicBaseUrl()}/login`;
-
-router.get('/login', (req, res) => {
-    if (req.query.token) {
-        const rawToken = req.query.token; // Get the actual raw token
-        const tokenData = jwt.decode(rawToken);
-
-        req.session.token = tokenData;
-        req.session.user = tokenData.displayName;
-        req.session.permission = tokenData.permissions;
-        req.session.rawToken = rawToken;
-
-        // Set the token for WebSocket authentication
-        setRawToken(rawToken);
-
-        // Update permission level on every login so it's available for ban checks
-        db.run("UPDATE users SET permission = ? WHERE id = ?", [tokenData.permissions || 2, tokenData.id]);
-
-        db.run("INSERT INTO users (id, displayName, pin) VALUES (?, ?, ?)", [tokenData.id, tokenData.displayName, null], (err) => {
-            // if the table doesnt exist, create it
-            if (err && err.message.includes('no such table')) {
-                db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, displayName TEXT, pin INTERGER)", (err) => {
-                    if (err) {
-                        console.error('Error creating users table:', err.message);
-                    } else {
-                        // Try inserting again
-                        db.run("INSERT INTO users (id, displayName, pin) VALUES (?, ?, ?)", [tokenData.id, tokenData.displayName, null], (err) => {
-                            if (err) {
-                                if (err.message.includes('UNIQUE constraint failed')) {
-                                    // User already exists
-                                } else {
-                                    console.error('Database error:', err.message);
-                                }
-                            } else {
-//console.log('New user added to database');
-                            }
-                        });
-                        const redirectTo = req.query.redirectURL || '/app/player';
-                        res.redirect(redirectTo);
-                    }
-                });
-            } else if (err && err.message.includes('UNIQUE constraint failed')) {
-                const redirectTo = req.query.redirectURL || '/app/player';
-                res.redirect(redirectTo);
-            } else if (err) {
-                console.error('Database error:', err.message);
-                res.status(500).send('Unable to complete Formbar login.');
-            } else {
-//console.log('New user added to database');
-                const redirectTo = req.query.redirectURL || '/app/player';
-                res.redirect(redirectTo);
-            }
-        });
-    } else {
-        res.redirect(`${AUTH_URL}?redirectURL=${encodeURIComponent(THIS_URL)}`);
-
+        return res.status(500).send('Unable to complete Formbar login.');
     }
 });
 
